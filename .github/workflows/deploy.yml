@@ -51,10 +51,14 @@ jobs:
           printf '%s\n' "$HOST_KEY" > ~/.ssh/known_hosts
           printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          # Das Kommando ist nur der SHA; der Wrapper auf dem Server liest nichts anderes.
+          # Das Kommando ist der SHA, dazu für das Journal auf dem Server Ereignis, Nutzer und
+          # Lauf-ID. Der Wrapper liest nur diese vier Wörter, jedes mit engem Zeichensatz
+          # (der Nutzername wird hier schon auf [A-Za-z0-9-] gekürzt: dependabot[bot] -> dependabotbot).
+          actor=$(printf '%s' "$GITHUB_ACTOR" | tr -cd 'A-Za-z0-9-')
+          event=$(printf '%s' "$GITHUB_EVENT_NAME" | tr -cd 'a-z_')
           ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
               -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
-              root@"$DEPLOY_HOST" "$SHA"
+              root@"$DEPLOY_HOST" "$SHA ${event:-unbekannt} ${actor:-unbekannt} $GITHUB_RUN_ID"
           rm -f ~/.ssh/deploy_key
 
       - name: Öffentliche URL prüfen (warnt nur)
