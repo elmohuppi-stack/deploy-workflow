@@ -1,0 +1,66 @@
+# Gemeinsamer Deploy-Workflow für alle Apps auf nuernberg-16gb.
+# Entwurf: platform/AUSBAU-NACH-UMZUG.md, Abschnitte 3a, 5 und 6.
+#
+# Aufruf aus einem App-Repo, auf einen Commit gepinnt (nie @main):
+#   uses: elmohuppi-stack/deploy-workflow/.github/workflows/deploy.yml@<commit-sha>
+#
+# Auf dem Runner passiert bewusst fast nichts: KEIN actions/checkout, keine fremden
+# Actions. Gebaut wird auf dem Server. Der Schlüssel erlaubt dort nur „genau diese App,
+# genau dieser SHA aus main“ — der Slug steht im Schlüsseleintrag, nicht hier.
+name: deploy
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: 40-stelliger Commit, der ausgerollt wird (Rollback = älterer SHA)
+        required: true
+        type: string
+      public_url:
+        description: öffentliche URL; wird nach dem Deploy geprüft (warnt nur)
+        required: true
+        type: string
+    secrets:
+      DEPLOY_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    env:
+      DEPLOY_HOST: 159.195.214.166
+      # Host-Schlüssel des Servers, fest eingetragen statt per ssh-keyscan —
+      # sonst würde der Schlüssel dem ersten Antwortenden vertraut.
+      HOST_KEY: "159.195.214.166 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKLFRuCRfxuDy2OTE074T01sL0xAIOcks7VPOH9LPCju"
+      SHA: ${{ inputs.sha }}
+      PUBLIC_URL: ${{ inputs.public_url }}
+    steps:
+      - name: SHA prüfen
+        run: |
+          case "$SHA" in *[!0-9a-f]*|'') echo "::error::SHA muss aus Hex-Zeichen bestehen"; exit 1 ;; esac
+          [ "${#SHA}" -eq 40 ] || { echo "::error::SHA muss 40 Zeichen haben"; exit 1; }
+
+      - name: Ausrollen
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$HOST_KEY" > ~/.ssh/known_hosts
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Das Kommando ist nur der SHA; der Wrapper auf dem Server liest nichts anderes.
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
+              root@"$DEPLOY_HOST" "$SHA"
+          rm -f ~/.ssh/deploy_key
+
+      - name: Öffentliche URL prüfen (warnt nur)
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS -o /dev/null --max-time 10 "$PUBLIC_URL"; then echo "$PUBLIC_URL antwortet"; exit 0; fi
+            sleep 5
+          done
+          echo "::warning::$PUBLIC_URL antwortet nicht — Deploy selbst ist durch (certbot, DNS, CDN prüfen)"
